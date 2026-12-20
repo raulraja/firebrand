@@ -35,7 +35,7 @@
 # The stamp below is how the Control Center knows whether this repository is running a
 # current copy. It is compared as a NUMBER, never as a diff, so your own edits to this
 # file — a bigger `runner:`, a different `heap_mb` — are yours and are left alone.
-# predictable-workflow-version: 122
+# predictable-workflow-version: 125
 name: Predictable Code
 # EACH RUN NAMES ITS TARGET (v94, #2917), so the Control Center finds the run a dispatch started
 # among several started together — a crew's agents dispatch side by side (`RUN_TITLE_PREFIX`).
@@ -2185,7 +2185,9 @@ jobs:
               if jq -e '.following == true' "${RUNNER_TEMP}/pc-push-answer.json" > /dev/null 2>&1; then
                 PUSH_SENT=$total
                 PUSH_FOLLOWED=1
-                if [ "${PC_COMMAND:-}" = "agent" ] && [ "$_stream" = stdout ]; then
+                # A RUNNING FIX TAKES A MESSAGE TOO (v124, #4253): `predictable fix` relays the same
+                # steer file into its session (`--steer-file`), so a fix is steered as a session is.
+                if { [ "${PC_COMMAND:-}" = "agent" ] || [ "${PC_COMMAND:-}" = "fix-agent" ] || [ "${PC_COMMAND:-}" = "fix-all-agent" ]; } && [ "$_stream" = stdout ]; then
                   PC_STEER_ACK=""
                   # Each message once, by id; every id answered is acknowledged next time, a
                   # repeat included, so the plane stops sending what this run already holds.
@@ -2328,6 +2330,9 @@ jobs:
           # on every call, and a session with no git credential could not even read the blobs a
           # partial clone leaves out — so a conflict could not be merged.
           # When the plane gives no token (a run started by hand) the session gets none.
+          # THE SAME ONE TOKEN serves a security scan's read of this repository's Dependabot alerts
+          # (v123, #4157): `predictable security advisories` asks GitHub with `GH_TOKEN`, and a
+          # token the App's installation cannot read the alerts with is said as advisories not read.
           # ──────────────────────────────────────────────────────────────────────────
           pc_gh_token() {
             PC_GH_TOKEN=""
@@ -2581,6 +2586,7 @@ jobs:
               --permission-mode bypassPermissions \
               --deadline-seconds "$FIX_DEADLINE" $KEEP_START \
               ${PC_BUDGET_ARGS[@]+"${PC_BUDGET_ARGS[@]}"} \
+              --steer-file "$PC_STEER_FILE" \
               --path "$PWD/.predictable-code" > "$AGENT_JSON" 2> "$RUN_JSON" &
           # FIX ALL DEFECTS (#2313): every defect in ONE session, from the batch the Control Center
           # wrote to `predictable-code-database` — a whole project's prompt does not fit in the
@@ -2639,6 +2645,7 @@ jobs:
               --permission-mode bypassPermissions \
               --deadline-seconds "$FIX_DEADLINE" $KEEP_START \
               ${PC_BUDGET_ARGS[@]+"${PC_BUDGET_ARGS[@]}"} \
+              --steer-file "$PC_STEER_FILE" \
               --path "$PWD/.predictable-code" > "$AGENT_JSON" 2> "$RUN_JSON" &
           # IMPLEMENTING A SPEC (#2339): `predictable implement` records where the work starts
           # (`spec-check --start`: the spec's requirements as agreed, and the project's findings),
@@ -4260,6 +4267,11 @@ jobs:
               # held by the driver, which ran the test red-green-red before it let the proposal open.
               PC_PROVES=$(jq -c ".proposals[$i].proves // null" "$AGENT_FILE")
               PC_HUNT_CANDIDATE=$(jq -c ".proposals[$i].huntCandidate // null" "$AGENT_FILE")
+              # THE SECURITY RECORD IT FIXES and what became of the proposal (v123, #4157): the id
+              # of the record the scan's `finish` wrote and `{pullRequest}` or `{refused}`, as the
+              # driver held them — forwarded, never decided here.
+              PC_SECURITY_RECORD=$(jq -c ".proposals[$i].record // null" "$AGENT_FILE")
+              PC_SECURITY_PROPOSAL=$(jq -c ".proposals[$i].proposal // null" "$AGENT_FILE")
               : > "${RUNNER_TEMP}/pc-agent-one.ndjson"
               jq -c --arg branch "$BRANCH" --arg repo "$PC_REPO" \
                 'select(.branch == $branch and (.repo // "") == $repo)' "$PC_OPENED_NOW" \
@@ -4305,7 +4317,8 @@ jobs:
                 fi
               fi
               jq -c --argjson fixes "$FIXES" --argjson proves "$PC_PROVES" --argjson candidate "$PC_HUNT_CANDIDATE" \
-                '. + {fixes: $fixes} + (if $proves == null then {} else {proves: $proves} end) + (if $candidate == null then {} else {huntCandidate: $candidate} end)' \
+                --argjson record "$PC_SECURITY_RECORD" --argjson proposal "$PC_SECURITY_PROPOSAL" \
+                '. + {fixes: $fixes} + (if $proves == null then {} else {proves: $proves} end) + (if $candidate == null then {} else {huntCandidate: $candidate} end) + (if $record == null then {} else {record: $record} end) + (if $proposal == null then {} else {proposal: $proposal} end)' \
                 "${RUNNER_TEMP}/pc-agent-one.ndjson" \
                 >> "${RUNNER_TEMP}/pc-agent-opened.ndjson"
             done
@@ -4382,15 +4395,16 @@ jobs:
               '($agent[0]) as $a |
                ([$a.refused[]?] + ($notes | split("\n") | map(select(. != "")))) as $left |
                {run: $run, result: {
-                 outcome: (if $a.outcome == "acted" and ($a.comments | length) == 0 and ($a.labels | length) == 0 and (($a.issues // []) | length) == 0 and (($a.engineReports // []) | length) == 0 and ($opened | length) == 0 and ($pushed | length) == 0 and ($a.avatarSvg == null) and (($a.crew // []) | length) == 0 and (($a.merges // []) | length) == 0 and (($a.closes // []) | length) == 0 and (($a.approves // []) | length) == 0 then "nothing" else $a.outcome end),
+                 outcome: (if $a.outcome == "acted" and ($a.comments | length) == 0 and ($a.labels | length) == 0 and (($a.issues // []) | length) == 0 and (($a.engineReports // []) | length) == 0 and ($opened | length) == 0 and ($pushed | length) == 0 and ($a.avatarFace == null) and (($a.crew // []) | length) == 0 and (($a.merges // []) | length) == 0 and (($a.closes // []) | length) == 0 and (($a.approves // []) | length) == 0 then "nothing" else $a.outcome end),
                  title: ($a.title // null),
                  summary: ($a.summary // ""),
                  reason: (if ($left | length) > 0 then ((if $a.reason then $a.reason + "; " else "" end) + "left out: " + ($left | join("; "))) else $a.reason end),
                  comments: $a.comments, labels: $a.labels, issues: ($a.issues // []),
                  engineReports: ($a.engineReports // []),
-                 # THE CREW SESSIONS (v94, #2917): a drawing an agent made of itself, and a crew
-                 # suggested for the repository, each held by the driver and again by the plane.
-                 avatarSvg: ($a.avatarSvg // null),
+                 # THE CREW SESSIONS (v94, #2917): the face an agent made of itself in our style
+                 # (v125, #4262), and a crew suggested for the repository, each held by the driver
+                 # and again by the plane.
+                 avatarFace: ($a.avatarFace // null),
                  crew: ($a.crew // []),
                  # THE MERGES OF A MAINTENANCE SESSION (v99; #3689): the approved pull requests the
                  # plane could not merge that `predictable agent merge` merged, already on GitHub.
@@ -4404,6 +4418,11 @@ jobs:
                  # THE HUNT (v114, #3822): what a hunt session read with and the outcome of every
                  # candidate, held by the driver; the plane says each on the session.
                  hunt: ($a.hunt // null),
+                 # THE SECURITY SCAN (v123, #4157): the surface a scan session read, its lenses,
+                 # the advisories read or why not, and the outcome, record and
+                 # proposal, held by the driver; the plane says each on the session and refuses a
+                 # scan on a run not started to scan.
+                 scan: ($a.scan // null),
                  # THE STANDING OF A CAPABILITY (v116): the spec-check of the driver at the commit
                  # it proposed or pushed; the plane marks the pull request ready only on `met`.
                  capability: ($a.capability // null),
